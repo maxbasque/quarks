@@ -5,7 +5,7 @@ import { Store } from "../core/store.ts";
 import { item } from "../core/types.ts";
 import { Client as SpotifyClient } from "../spotifyapi.ts";
 import { json, serve, type TestServer } from "../testutil.ts";
-import { type Meta, Server } from "./server.ts";
+import { type Meta, parseSessionEnv, Server } from "./server.ts";
 
 function testServer(spotifyFixture?: TestServer): Server {
   const dir = Deno.makeTempDirSync();
@@ -381,4 +381,23 @@ Deno.test("refresh and open require POST; unknown paths 404", async () => {
   assertEquals((await get(s, "/nope")).status, 404);
   assertEquals((await postForm(s, "/refresh", [["key", "x"]])).status, 204);
   assertEquals((await postForm(s, "/open", [["url", "file:///etc/passwd"]])).status, 400);
+});
+
+Deno.test("parseSessionEnv keeps only the desktop session's variables", () => {
+  const out = [
+    "DISPLAY=:0",
+    "WAYLAND_DISPLAY=wayland-0",
+    "XDG_CURRENT_DESKTOP=KDE",
+    "HOME=/home/someone",
+    "PATH=/usr/bin",
+    "XAUTHORITY=",
+    "DESKTOP_SESSION=$'odd\\nvalue'",
+    "garbage",
+    "",
+  ].join("\n");
+  assertEquals(parseSessionEnv(out), {
+    DISPLAY: ":0",
+    WAYLAND_DISPLAY: "wayland-0",
+    XDG_CURRENT_DESKTOP: "KDE",
+  });
 });

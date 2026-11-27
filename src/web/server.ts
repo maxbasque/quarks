@@ -132,7 +132,7 @@ export class Server {
     }
     if (u.protocol !== "http:" && u.protocol !== "https:") return httpError("bad url", 400);
     try {
-      openInBrowser(u.toString());
+      await openInBrowser(u.toString());
     } catch (err) {
       return httpError((err as Error).message, 500);
     }
@@ -402,13 +402,66 @@ function loadStatic(): [Map<string, { body: Uint8Array<ArrayBuffer>; type: strin
   return [files, `"${etagOf(all)}"`];
 }
 
+// sessionVars are the variables xdg-open (and the browser it starts) need to
+// find the desktop session.
+const sessionVars = [
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "XAUTHORITY",
+  "XDG_CURRENT_DESKTOP",
+  "XDG_SESSION_DESKTOP",
+  "XDG_SESSION_TYPE",
+  "DESKTOP_SESSION",
+  "KDE_FULL_SESSION",
+  "KDE_SESSION_VERSION",
+  "DBUS_SESSION_BUS_ADDRESS",
+];
+
+// parseSessionEnv picks sessionVars out of `systemctl --user show-environment`
+// output (one KEY=VALUE per line). Values systemd had to $'…'-quote are
+// skipped; none of the variables we want ever need it.
+export function parseSessionEnv(out: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const line of out.split("\n")) {
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq);
+    const value = line.slice(eq + 1);
+    if (sessionVars.includes(key) && value !== "" && !value.startsWith("$'")) env[key] = value;
+  }
+  return env;
+}
+
+// desktopEnv reads the graphical session's variables from the systemd user
+// manager. The server usually runs as a systemd --user service started at
+// boot, before the desktop has imported DISPLAY / WAYLAND_DISPLAY /
+// XDG_CURRENT_DESKTOP, and a service keeps the environment it started with —
+// so without this xdg-open can't find the desktop and silently opens nothing.
+// The manager has them by the time anyone clicks a link, so ask it each time.
+async function desktopEnv(): Promise<Record<string, string>> {
+  try {
+    const { success, stdout } = await new Deno.Command("systemctl", {
+      args: ["--user", "show-environment"],
+      stdin: "null",
+      stderr: "null",
+    }).output();
+    return success ? parseSessionEnv(new TextDecoder().decode(stdout)) : {};
+  } catch {
+    return {}; // no systemd here: keep our own environment
+  }
+}
+
 // openInBrowser launches url in the OS default browser.
-export function openInBrowser(url: string) {
-  const cmd = Deno.build.os === "darwin"
-    ? new Deno.Command("open", { args: [url] })
-    : Deno.build.os === "windows"
-    ? new Deno.Command("rundll32", { args: ["url.dll,FileProtocolHandler", url] })
-    : new Deno.Command("xdg-open", { args: [url] });
+export async function openInBrowser(url: string) {
+  let cmd: Deno.Command;
+  if (Deno.build.os === "darwin") {
+    cmd = new Deno.Command("open", { args: [url] });
+  } else if (Deno.build.os === "windows") {
+    cmd = new Deno.Command("rundll32", { args: ["url.dll,FileProtocolHandler", url] });
+  } else {
+    // the session's values win over the (possibly stale) ones we started with
+    cmd = new Deno.Command("xdg-open", { args: [url], env: await desktopEnv(), stdin: "null" });
+  }
   try {
     cmd.spawn().status.catch(() => {});
   } catch (err) {
